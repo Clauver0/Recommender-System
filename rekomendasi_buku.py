@@ -1,316 +1,622 @@
-"""
-Sistem Rekomendasi Buku - Item-Based Collaborative Filtering + GUI Tkinter
-==========================================================================
-Hanya memakai library standar Python (tkinter, math, random), tanpa instalasi tambahan.
+# Pustaka bawaan python dan pustaka pendukung antarmuka web
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import html
+import os
+from io import BytesIO
+import pandas as pd
+import requests
+import streamlit as st
+from PIL import Image
 
-Cara kerja singkat (item-based CF):
-1. Bangun matriks rating pengguna x buku.
-2. Hitung kemiripan antar BUKU dengan Adjusted Cosine Similarity
-   (rating dikurangi rata-rata rating tiap pengguna, supaya bias
-   "pengguna pelit/murah hati memberi nilai" hilang).
-3. Prediksi rating buku B untuk pengguna U = rata-rata terbobot dari
-   rating U pada buku-buku lain yang paling mirip dengan B.
-4. Rekomendasikan buku yang belum dibaca dengan prediksi tertinggi.
+# 1. Pengaturan dasar halaman web streamlit
+st.set_page_config(
+    page_title="Sistem Rekomendasi Buku",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
 
-Jalankan:  python rekomendasi_buku.py
-"""
+# 2. Aturan gaya css agar tampilan rapi bersih dan ukuran kartu seragam
+st.html("""
+<style>
+/* Pakai font plus jakarta sans untuk semua teks */
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 
-import math
-import random
-import tkinter as tk
-from tkinter import ttk, messagebox
-
-# ----------------------------------------------------------------------------
-# 1. DATA CONTOH
-# ----------------------------------------------------------------------------
-BUKU = {
-    # Fiksi Indonesia
-    1: ("Laskar Pelangi", "Fiksi Indonesia"),
-    2: ("Bumi Manusia", "Fiksi Indonesia"),
-    3: ("Negeri 5 Menara", "Fiksi Indonesia"),
-    4: ("Ayat-Ayat Cinta", "Fiksi Indonesia"),
-    5: ("Cantik Itu Luka", "Fiksi Indonesia"),
-    6: ("Pulang", "Fiksi Indonesia"),
-    # Fantasi
-    7: ("Harry Potter and the Philosopher's Stone", "Fantasi"),
-    8: ("The Hobbit", "Fantasi"),
-    9: ("Percy Jackson: The Lightning Thief", "Fantasi"),
-    10: ("Eragon", "Fantasi"),
-    11: ("The Lion, the Witch and the Wardrobe", "Fantasi"),
-    12: ("A Game of Thrones", "Fantasi"),
-    # Pengembangan diri & bisnis
-    13: ("Atomic Habits", "Pengembangan Diri"),
-    14: ("Filosofi Teras", "Pengembangan Diri"),
-    15: ("Rich Dad Poor Dad", "Pengembangan Diri"),
-    16: ("The 7 Habits of Highly Effective People", "Pengembangan Diri"),
-    17: ("Mindset", "Pengembangan Diri"),
-    18: ("Start with Why", "Pengembangan Diri"),
-    # Sains & sejarah
-    19: ("Sapiens", "Sains & Sejarah"),
-    20: ("A Brief History of Time", "Sains & Sejarah"),
-    21: ("Cosmos", "Sains & Sejarah"),
-    22: ("Guns, Germs, and Steel", "Sains & Sejarah"),
-    23: ("Homo Deus", "Sains & Sejarah"),
-    24: ("The Selfish Gene", "Sains & Sejarah"),
+html, body, .stApp, button, input, select {
+    font-family: 'Plus Jakarta Sans', sans-serif !important;
 }
+/* Sembunyikan menu dan bilah samping bawaan streamlit */
+#MainMenu, header, footer, [data-testid="stSidebar"], [data-testid="collapsedControl"] {
+    display: none !important;
+}
+/* Sembunyikan langsung elemen lama yang memudar saat halaman berpindah */
+[data-stale="true"] {
+    display: none !important;
+}
+/* Beri sudut membulat dan garis tepi tipis pada kotak kartu */
+[data-testid="stVerticalBlockBorderWrapper"] {
+    background-color: #ffffff;
+    border-radius: 10px;
+    border: 1px solid #e2e8f0;
+}
+/* Warna dan ukuran tombol utama */
+button[kind="primary"], [data-testid="stBaseButton-primary"] {
+    background-color: #0f172a !important;
+    border-color: #0f172a !important;
+    color: #ffffff !important;
+    min-height: 44px !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+}
+/* Warna tombol utama saat disentuh kursor */
+button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover {
+    background-color: #1e293b !important;
+    border-color: #1e293b !important;
+}
+/* Ukuran tinggi tombol kedua */
+button[kind="secondary"], [data-testid="stBaseButton-secondary"] {
+    min-height: 44px !important;
+    font-size: 14px !important;
+    font-weight: 500 !important;
+}
+/* Kotak foto sisi kiri pada halaman masuk */
+.login-img-box {
+    height: 100vh;
+    width: 100%;
+    overflow: hidden;
+    background-color: #f1f5f9;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+/* Penuhi kotak kiri dengan foto tanpa merusak rasio gambar */
+.login-img-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+/* Ukuran dan warna judul halaman */
+.page-title {
+    font-size: 22px;
+    font-weight: 700;
+    color: #0f172a;
+    margin-bottom: 4px;
+}
+/* Ukuran dan warna keterangan di bawah judul */
+.page-subtitle {
+    font-size: 14px;
+    color: #64748b;
+    margin-bottom: 18px;
+}
+/* Kotak gambar sampul buku agar tampil utuh dan tingginya seragam */
+.cover-img {
+    width: 100%;
+    height: 255px;
+    box-sizing: border-box;
+    object-fit: contain;
+    background-color: #f8fafc;
+    padding: 8px;
+    border-radius: 6px;
+    display: block;
+    border: 1px solid #e2e8f0;
+}
+/* Sampul pengganti jika gambar gagal dimuat */
+.cover-fallback {
+    height: 255px;
+    box-sizing: border-box;
+    border-radius: 6px;
+    padding: 14px;
+    background-color: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    color: #334155;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+/* Batasi judul pada sampul pengganti maksimal lima baris */
+.cover-fallback .judul-cover {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 5;
+    -webkit-box-orient: vertical;
+}
+/* Batasi nama penulis pada sampul pengganti satu baris */
+.cover-fallback .penulis-cover {
+    font-size: 11px;
+    color: #64748b;
+    border-top: 1px solid #cbd5e1;
+    padding-top: 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+/* Potong judul buku di kartu maksimal dua baris */
+.card-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+    line-height: 1.35;
+    height: 38px;
+    margin-top: 10px;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+}
+/* Potong nama penulis di kartu maksimal satu baris */
+.card-author {
+    font-size: 13px;
+    color: #64748b;
+    height: 19px;
+    margin-top: 4px;
+    margin-bottom: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+/* Kotak kecil penanda skor prediksi atau rating */
+.card-meta {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+    background-color: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    padding: 3px 9px;
+    border-radius: 6px;
+}
+</style>
+""")
 
 
-def buat_data_rating(jumlah_user=30, seed=42):
-    """Membuat data rating sintetis (1-5): tiap pengguna punya 1-2 genre favorit."""
-    rnd = random.Random(seed)
-    genre_list = sorted({g for _, g in BUKU.values()})
-    ratings = {}
-    for u in range(1, jumlah_user + 1):
-        favorit = set(rnd.sample(genre_list, rnd.choice([1, 2])))
-        r = {}
-        for bid, (_, genre) in BUKU.items():
-            suka = genre in favorit
-            if rnd.random() < (0.75 if suka else 0.2):
-                r[bid] = rnd.randint(4, 5) if suka else rnd.randint(1, 3)
-        if len(r) >= 3:
-            ratings[f"User {u:02d}"] = r
-    return ratings
+# 3. Baca seluruh data dan model dari folder models
+# Pakai cache agar file tidak dibaca ulang setiap halaman dimuat ulang
+@st.cache_resource
+def muat_semua_model():
+    buku_populer = pd.read_pickle("models/buku_populer.pkl")
+    info_buku = pd.read_pickle("models/info_buku.pkl")
+    tabel_pivot = pd.read_pickle("models/tabel_pivot.pkl")
+    kemiripan_item = pd.read_pickle("models/kemiripan_item.pkl")
+    kemiripan_user = pd.read_pickle("models/kemiripan_user.pkl")
+    return buku_populer, info_buku, tabel_pivot, kemiripan_item, kemiripan_user
 
 
-# ----------------------------------------------------------------------------
-# 2. MODEL: ITEM-BASED COLLABORATIVE FILTERING
-# ----------------------------------------------------------------------------
-class ItemBasedCF:
-    def __init__(self, ratings, min_common=2):
-        self.ratings = ratings            # {user: {item: rating}}
-        self.min_common = min_common      # minimal pengguna yang menilai kedua buku
-        self.user_mean = {u: sum(r.values()) / len(r) for u, r in ratings.items()}
-
-        # Indeks terbalik: item -> {user: rating}
-        self.item_users = {}
-        for u, r in ratings.items():
-            for i, v in r.items():
-                self.item_users.setdefault(i, {})[u] = v
-
-        self.sim = {}                     # {item: {item_lain: kemiripan}}
-        self._hitung_similarity()
-
-    def _hitung_similarity(self):
-        items = list(self.item_users)
-        for a in range(len(items)):
-            for b in range(a + 1, len(items)):
-                i, j = items[a], items[b]
-                common = self.item_users[i].keys() & self.item_users[j].keys()
-                if len(common) < self.min_common:
-                    continue
-                num = den_i = den_j = 0.0
-                for u in common:
-                    di = self.item_users[i][u] - self.user_mean[u]
-                    dj = self.item_users[j][u] - self.user_mean[u]
-                    num += di * dj
-                    den_i += di * di
-                    den_j += dj * dj
-                if den_i == 0 or den_j == 0:
-                    continue
-                s = num / (math.sqrt(den_i) * math.sqrt(den_j))
-                # Shrinkage: kurangi kepercayaan bila sedikit data bersama
-                s *= len(common) / (len(common) + 5)
-                self.sim.setdefault(i, {})[j] = s
-                self.sim.setdefault(j, {})[i] = s
-
-    def buku_mirip(self, item, n=5):
-        """Daftar n buku paling mirip dengan `item`: [(item_id, skor)]."""
-        hasil = sorted(self.sim.get(item, {}).items(), key=lambda x: -x[1])
-        return hasil[:n]
-
-    def prediksi(self, rating_user, item, k=10):
-        """Prediksi rating `item` dari rating_user = {item: rating}. None bila tak bisa."""
-        tetangga = [
-            (self.sim[item][j], r)
-            for j, r in rating_user.items()
-            if j in self.sim.get(item, {}) and self.sim[item][j] > 0
-        ]
-        if not tetangga:
-            return None
-        tetangga.sort(key=lambda x: -x[0])
-        tetangga = tetangga[:k]
-        pembagi = sum(s for s, _ in tetangga)
-        return sum(s * r for s, r in tetangga) / pembagi
-
-    def rekomendasi(self, rating_user, n=5, k=10):
-        """Top-n buku yang belum dinilai: [(item_id, prediksi)]."""
-        kandidat = []
-        for item in BUKU:
-            if item in rating_user:
-                continue
-            p = self.prediksi(rating_user, item, k)
-            if p is not None:
-                kandidat.append((item, p))
-        kandidat.sort(key=lambda x: -x[1])
-        return kandidat[:n]
+# Wadah cache gambar sampul di memori agar tidak unduh ulang
+@st.cache_resource
+def wadah_cache_cover():
+    return {}
 
 
-# ----------------------------------------------------------------------------
-# 3. GUI TKINTER
-# ----------------------------------------------------------------------------
-class AplikasiRekomendasi(tk.Tk):
-    def __init__(self):
-        super().__init__()
-        self.title("Sistem Rekomendasi Buku - Item-Based Collaborative Filtering")
-        self.geometry("820x520")
-        self.minsize(720, 460)
+buku_populer, info_buku, tabel_pivot, kemiripan_item, kemiripan_user = muat_semua_model()
+cache_cover = wadah_cache_cover()
 
-        self.ratings = buat_data_rating()
-        self.model = ItemBasedCF(self.ratings)
-        self.rating_baru = {}             # untuk tab pengguna baru
-
-        nb = ttk.Notebook(self)
-        nb.pack(fill="both", expand=True, padx=8, pady=8)
-        self._tab_user(nb)
-        self._tab_mirip(nb)
-        self._tab_baru(nb)
-
-        ttk.Label(
-            self, foreground="gray",
-            text=f"Data contoh: {len(self.ratings)} pengguna, {len(BUKU)} buku, "
-                 f"{sum(len(r) for r in self.ratings.values())} rating (sintetis)."
-        ).pack(pady=(0, 6))
-
-    # ---------- helper ----------
-    @staticmethod
-    def _tabel(parent, kolom, lebar):
-        frame = ttk.Frame(parent)
-        tv = ttk.Treeview(frame, columns=[c[0] for c in kolom], show="headings", height=12)
-        for (cid, judul), w in zip(kolom, lebar):
-            tv.heading(cid, text=judul)
-            tv.column(cid, width=w, anchor="w" if cid in ("judul", "genre") else "center")
-        sb = ttk.Scrollbar(frame, orient="vertical", command=tv.yview)
-        tv.configure(yscrollcommand=sb.set)
-        tv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        return frame, tv
-
-    @staticmethod
-    def _isi(tv, baris):
-        tv.delete(*tv.get_children())
-        for b in baris:
-            tv.insert("", "end", values=b)
-
-    # ---------- Tab 1: rekomendasi untuk pengguna yang sudah ada ----------
-    def _tab_user(self, nb):
-        tab = ttk.Frame(nb, padding=10)
-        nb.add(tab, text="Rekomendasi Pengguna")
-
-        bar = ttk.Frame(tab)
-        bar.pack(fill="x")
-        ttk.Label(bar, text="Pengguna:").pack(side="left")
-        self.cb_user = ttk.Combobox(bar, values=sorted(self.ratings), state="readonly", width=12)
-        self.cb_user.current(0)
-        self.cb_user.pack(side="left", padx=6)
-        ttk.Label(bar, text="Jumlah rekomendasi:").pack(side="left", padx=(10, 0))
-        self.sp_n1 = ttk.Spinbox(bar, from_=1, to=15, width=4)
-        self.sp_n1.set(5)
-        self.sp_n1.pack(side="left", padx=6)
-        ttk.Button(bar, text="Tampilkan", command=self._aksi_user).pack(side="left", padx=10)
-
-        isi = ttk.Frame(tab)
-        isi.pack(fill="both", expand=True, pady=10)
-        kiri = ttk.LabelFrame(isi, text="Buku yang sudah dinilai", padding=6)
-        kanan = ttk.LabelFrame(isi, text="Rekomendasi untuk pengguna ini", padding=6)
-        kiri.pack(side="left", fill="both", expand=True, padx=(0, 5))
-        kanan.pack(side="left", fill="both", expand=True, padx=(5, 0))
-
-        f1, self.tv_dinilai = self._tabel(
-            kiri, [("judul", "Judul"), ("rating", "Rating")], [200, 55])
-        f1.pack(fill="both", expand=True)
-        f2, self.tv_rek1 = self._tabel(
-            kanan, [("judul", "Judul"), ("genre", "Genre"), ("skor", "Prediksi")], [170, 100, 60])
-        f2.pack(fill="both", expand=True)
-        self._aksi_user()
-
-    def _aksi_user(self):
-        user = self.cb_user.get()
-        n = int(self.sp_n1.get())
-        r = self.ratings[user]
-        self._isi(self.tv_dinilai,
-                  [(BUKU[i][0], v) for i, v in sorted(r.items(), key=lambda x: -x[1])])
-        rek = self.model.rekomendasi(r, n)
-        self._isi(self.tv_rek1, [(BUKU[i][0], BUKU[i][1], f"{p:.2f}") for i, p in rek])
-
-    # ---------- Tab 2: buku mirip ----------
-    def _tab_mirip(self, nb):
-        tab = ttk.Frame(nb, padding=10)
-        nb.add(tab, text="Buku Mirip")
-
-        bar = ttk.Frame(tab)
-        bar.pack(fill="x")
-        ttk.Label(bar, text="Pilih buku:").pack(side="left")
-        self.judul_ke_id = {f"{j}": i for i, (j, _) in BUKU.items()}
-        self.cb_buku = ttk.Combobox(bar, values=list(self.judul_ke_id), state="readonly", width=42)
-        self.cb_buku.current(0)
-        self.cb_buku.pack(side="left", padx=6)
-        ttk.Label(bar, text="Jumlah:").pack(side="left", padx=(10, 0))
-        self.sp_n2 = ttk.Spinbox(bar, from_=1, to=15, width=4)
-        self.sp_n2.set(5)
-        self.sp_n2.pack(side="left", padx=6)
-        ttk.Button(bar, text="Cari", command=self._aksi_mirip).pack(side="left", padx=10)
-
-        f, self.tv_mirip = self._tabel(
-            tab, [("judul", "Judul"), ("genre", "Genre"), ("sim", "Kemiripan")], [350, 150, 90])
-        f.pack(fill="both", expand=True, pady=10)
-        self._aksi_mirip()
-
-    def _aksi_mirip(self):
-        item = self.judul_ke_id[self.cb_buku.get()]
-        hasil = self.model.buku_mirip(item, int(self.sp_n2.get()))
-        self._isi(self.tv_mirip, [(BUKU[i][0], BUKU[i][1], f"{s:.3f}") for i, s in hasil])
-
-    # ---------- Tab 3: pengguna baru (cold start ringan) ----------
-    def _tab_baru(self, nb):
-        tab = ttk.Frame(nb, padding=10)
-        nb.add(tab, text="Pengguna Baru")
-
-        bar = ttk.Frame(tab)
-        bar.pack(fill="x")
-        ttk.Label(bar, text="Buku:").pack(side="left")
-        self.cb_buku3 = ttk.Combobox(bar, values=list(self.judul_ke_id), state="readonly", width=38)
-        self.cb_buku3.current(0)
-        self.cb_buku3.pack(side="left", padx=6)
-        ttk.Label(bar, text="Rating:").pack(side="left")
-        self.cb_rating = ttk.Combobox(bar, values=[1, 2, 3, 4, 5], state="readonly", width=3)
-        self.cb_rating.set(5)
-        self.cb_rating.pack(side="left", padx=6)
-        ttk.Button(bar, text="Tambah", command=self._tambah_rating).pack(side="left", padx=4)
-        ttk.Button(bar, text="Reset", command=self._reset_rating).pack(side="left", padx=4)
-
-        isi = ttk.Frame(tab)
-        isi.pack(fill="both", expand=True, pady=10)
-        kiri = ttk.LabelFrame(isi, text="Rating Anda", padding=6)
-        kanan = ttk.LabelFrame(isi, text="Rekomendasi", padding=6)
-        kiri.pack(side="left", fill="both", expand=True, padx=(0, 5))
-        kanan.pack(side="left", fill="both", expand=True, padx=(5, 0))
-
-        f1, self.tv_baru = self._tabel(
-            kiri, [("judul", "Judul"), ("rating", "Rating")], [200, 55])
-        f1.pack(fill="both", expand=True)
-        f2, self.tv_rek3 = self._tabel(
-            kanan, [("judul", "Judul"), ("genre", "Genre"), ("skor", "Prediksi")], [170, 100, 60])
-        f2.pack(fill="both", expand=True)
-        ttk.Button(kanan, text="Rekomendasikan", command=self._aksi_baru).pack(pady=(6, 0))
-
-    def _tambah_rating(self):
-        self.rating_baru[self.judul_ke_id[self.cb_buku3.get()]] = int(self.cb_rating.get())
-        self._isi(self.tv_baru, [(BUKU[i][0], v) for i, v in self.rating_baru.items()])
-
-    def _reset_rating(self):
-        self.rating_baru.clear()
-        self._isi(self.tv_baru, [])
-        self._isi(self.tv_rek3, [])
-
-    def _aksi_baru(self):
-        if len(self.rating_baru) < 2:
-            messagebox.showinfo("Info", "Beri rating minimal 2 buku terlebih dahulu.")
-            return
-        rek = self.model.rekomendasi(self.rating_baru, 8)
-        if not rek:
-            messagebox.showinfo("Info", "Belum ada rekomendasi. Coba beri rating pada buku lain.")
-        self._isi(self.tv_rek3, [(BUKU[i][0], BUKU[i][1], f"{p:.2f}") for i, p in rek])
+# Balik tabel jadi baris berisi user dan kolom berisi judul buku
+user_buku = tabel_pivot.T
+# Hitung jumlah buku yang dinilai tiap user lalu urutkan dari terbanyak
+jumlah_rating_per_user = user_buku.notna().sum(axis=1)
+daftar_user_urut = jumlah_rating_per_user.sort_values(ascending=False).index.tolist()
 
 
-if __name__ == "__main__":
-    AplikasiRekomendasi().mainloop()
+# 4. Fungsi pembantu untuk gambar halaman masuk dan sampul buku
+# Ambil file gambar pertama di folder assets untuk sisi kiri halaman masuk
+def ambil_gambar_login_b64():
+    if os.path.isdir("assets"):
+        ekstensi_valid = (".jpg", ".jpeg", ".png", ".webp")
+        for nama in sorted(os.listdir("assets")):
+            if nama.lower().endswith(ekstensi_valid):
+                jalur = os.path.join("assets", nama)
+                # Ubah isi file gambar jadi teks base64 supaya langsung tampil
+                with open(jalur, "rb") as f:
+                    encoded = base64.b64encode(f.read()).decode("utf-8")
+                ext = nama.lower().split(".")[-1]
+                mime = "jpeg" if ext in ("jpg", "jpeg") else ext
+                return f"data:image/{mime};base64,{encoded}"
+    return None
+
+
+# Unduh satu gambar sampul buku dari open library atau amazon
+def unduh_satu_cover(url):
+    kandidat_url = []
+    # Ambil kode isbn dari link gambar bawaan dataset
+    if isinstance(url, str) and "/P/" in url:
+        isbn = url.split("/P/")[1].split(".")[0]
+        kandidat_url.append(f"https://covers.openlibrary.org/b/isbn/{isbn}-M.jpg?default=false")
+        kandidat_url.append(f"https://images-na.ssl-images-amazon.com/images/P/{isbn}.01.LZZZZZZZ.jpg")
+    elif isinstance(url, str) and url.startswith("http"):
+        kandidat_url.append(url)
+
+    headers = {"User-Agent": "BookRecommenderStudentProject/1.0"}
+    for target in kandidat_url:
+        try:
+            respon = requests.get(target, headers=headers, timeout=2.5)
+            if respon.status_code == 200:
+                gambar = Image.open(BytesIO(respon.content))
+                # Abaikan gambar kosong yang ukurannya sangat kecil
+                if gambar.width > 10 and gambar.height > 10:
+                    # Ubah gambar ke warna rgb dan simpan sementara sebagai teks base64
+                    if gambar.mode != "RGB":
+                        gambar = gambar.convert("RGB")
+                    buf = BytesIO()
+                    gambar.save(buf, format="JPEG", quality=85)
+                    encoded = base64.b64encode(buf.getvalue()).decode("utf-8")
+                    return f"data:image/jpeg;base64,{encoded}"
+        except Exception:
+            continue
+    return None
+
+
+# Unduh beberapa sampul yang belum ada di cache sekaligus secara paralel
+def siapkan_semua_cover(daftar_url):
+    url_belum_ada = [u for u in set(daftar_url) if isinstance(u, str) and u not in cache_cover]
+    if url_belum_ada:
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            hasil_list = list(executor.map(unduh_satu_cover, url_belum_ada))
+        for url_asli, hasil in zip(url_belum_ada, hasil_list):
+            cache_cover[url_asli] = hasil
+
+
+# Tampilkan daftar buku ke dalam grid empat kolom yang sejajar
+def tampilkan_grid_4_kolom(df_buku, fungsi_label):
+    daftar = df_buku.reset_index(drop=True)
+    # Beri info jika hasil pencarian kosong
+    if daftar.empty:
+        st.info("Tidak ada buku yang ditemukan.")
+        return
+
+    # Unduh semua sampul dulu sebelum menggambar kotak kartu agar tidak ada kotak kosong
+    with st.spinner("Memuat daftar buku..."):
+        siapkan_semua_cover(daftar["Image-URL-L"].tolist())
+
+    # Buat satu baris baru untuk setiap empat kartu buku
+    for awal in range(0, len(daftar), 4):
+        baris_grid = daftar.iloc[awal : awal + 4]
+        cols = st.columns(4, gap="medium")
+        for idx, (_, baris) in enumerate(baris_grid.iterrows()):
+            with cols[idx]:
+                with st.container(border=True):
+                    url_mentah = baris["Image-URL-L"]
+                    data_img = cache_cover.get(url_mentah) if isinstance(url_mentah, str) else None
+                    judul_aman = html.escape(str(baris["Book-Title"]))
+                    penulis_aman = html.escape(str(baris["Book-Author"]))
+                    skor_aman = html.escape(str(fungsi_label(baris)))
+
+                    # Pakai sampul asli jika ada atau sampul teks jika gagal
+                    if data_img is not None:
+                        blok_cover = f'<img class="cover-img" src="{data_img}" alt="{judul_aman}" />'
+                    else:
+                        blok_cover = (
+                            f'<div class="cover-fallback">'
+                            f'<div class="judul-cover">{judul_aman}</div>'
+                            f'<div class="penulis-cover">{penulis_aman}</div>'
+                            f'</div>'
+                        )
+
+                    # Tampilkan isi kartu ke halaman web
+                    st.html(
+                        f'{blok_cover}'
+                        f'<div class="card-title" title="{judul_aman}">{judul_aman}</div>'
+                        f'<div class="card-author" title="{penulis_aman}">{penulis_aman}</div>'
+                        f'<span class="card-meta">{skor_aman}</span>'
+                    )
+
+
+# 5. Fungsi algoritma sistem rekomendasi
+# Hitung buku paling mirip memakai skor kemiripan antar buku
+def rekomendasi_item_based(judul_buku, jumlah=40):
+    if judul_buku not in kemiripan_item.index:
+        return pd.DataFrame()
+    # Lewati urutan pertama karena itu buku yang sama lalu gabungkan detail buku
+    skor_mirip = kemiripan_item[judul_buku].sort_values(ascending=False).iloc[1 : jumlah + 1]
+    return pd.DataFrame({
+        "Book-Title": skor_mirip.index,
+        "Skor Kemiripan": skor_mirip.values.round(3),
+    }).merge(info_buku, on="Book-Title", how="left")
+
+
+# Ambil daftar buku yang pernah diberi rating oleh user
+def riwayat_user(user_id):
+    if user_id not in user_buku.index:
+        return pd.DataFrame()
+    rating_saya = user_buku.loc[user_id].dropna().sort_values(ascending=False)
+    return pd.DataFrame({
+        "Book-Title": rating_saya.index,
+        "Rating Anda": rating_saya.values.round(1),
+    }).merge(info_buku, on="Book-Title", how="left")
+
+
+# Hitung rekomendasi pribadi memakai kemiripan antar user
+def rekomendasi_user_based(user_id, jumlah=40, top_n_neighbor=30, min_penilai=4):
+    if user_id not in user_buku.index:
+        return pd.DataFrame()
+
+    # Ambil maksimal tiga puluh user lain yang seleranya paling mirip
+    skor_tetangga = kemiripan_user[user_id].drop(index=user_id)
+    tetangga_mirip = skor_tetangga[skor_tetangga > 0].sort_values(ascending=False).head(top_n_neighbor)
+    if tetangga_mirip.empty:
+        return pd.DataFrame()
+
+    # Cari semua buku yang belum pernah dinilai user aktif
+    belum_dirating = user_buku.loc[user_id].isna()
+    daftar_buku_belum = user_buku.columns[belum_dirating]
+    rating_tetangga = user_buku.loc[tetangga_mirip.index, daftar_buku_belum]
+
+    # Hitung prediksi rating memakai rata rata terbobot dari nilai para tetangga
+    pembilang = rating_tetangga.fillna(0).mul(tetangga_mirip, axis=0).sum(axis=0)
+    sudah_menilai = rating_tetangga.notna().astype(float)
+    penyebut = sudah_menilai.mul(tetangga_mirip.abs(), axis=0).sum(axis=0)
+    jumlah_penilai = sudah_menilai.sum(axis=0).astype(int)
+
+    buku_ada = penyebut[penyebut > 0].index
+    if len(buku_ada) == 0:
+        return pd.DataFrame()
+
+    prediksi_skor = pembilang[buku_ada] / penyebut[buku_ada]
+    hasil = pd.DataFrame({
+        "Book-Title": buku_ada,
+        "Prediksi Rating": prediksi_skor.loc[buku_ada].round(2).values,
+        "Tetangga Penilai": jumlah_penilai.loc[buku_ada].values,
+    })
+    # Dahulukan buku yang dinilai minimal empat tetangga di urutan teratas
+    hasil["prioritas"] = (hasil["Tetangga Penilai"] >= min_penilai).astype(int)
+    hasil = hasil.sort_values(
+        by=["prioritas", "Prediksi Rating", "Tetangga Penilai"],
+        ascending=[False, False, False],
+    ).drop(columns=["prioritas"]).head(jumlah).reset_index(drop=True)
+    return hasil.merge(info_buku, on="Book-Title", how="left")
+
+
+# Tambah batas tampil delapan buku lagi saat tombol ditekan
+def tombol_tampilkan_lebih_banyak(total_tersedia):
+    if total_tersedia > st.session_state.batas_tampil:
+        st.html('<div style="height: 8px;"></div>')
+        _, col_tengah, _ = st.columns([1.4, 1.0, 1.4])
+        if col_tengah.button("Tampilkan Lebih Banyak", type="secondary", width="stretch"):
+            st.session_state.batas_tampil += 8
+            st.rerun()
+
+
+# 6. Simpan kondisi halaman agar tidak hilang saat tombol diklik
+if "logged_in" not in st.session_state:
+    st.session_state.logged_in = False
+if "akun_aktif" not in st.session_state:
+    st.session_state.akun_aktif = 254 if 254 in daftar_user_urut else daftar_user_urut[0]
+if "menu_aktif" not in st.session_state:
+    st.session_state.menu_aktif = "Untuk Anda"
+if "batas_tampil" not in st.session_state:
+    st.session_state.batas_tampil = 8
+
+
+# Halaman masuk dengan tampilan terbelah dua sisi penuh
+if not st.session_state.logged_in:
+    # Gunakan key berbeda agar komponen halaman masuk tidak bertumpuk di halaman utama
+    with st.container(key="halaman_masuk"):
+        # Hapus jarak pinggir layar supaya foto kiri menempel penuh
+        st.html("""
+        <style>
+        .stMainBlockContainer, .block-container {
+            padding: 0 !important;
+            max-width: 100% !important;
+        }
+        [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] {
+            gap: 0 !important;
+        }
+        div[data-testid="stColumn"] [data-testid="stVerticalBlock"] {
+            gap: 0.85rem !important;
+        }
+        </style>
+        """)
+
+        col_kiri, col_kanan = st.columns([1.0, 1.0], gap=None, vertical_alignment="center")
+
+        # Sisi kiri menampilkan foto dari folder assets atau gambar rak bawaan
+        with col_kiri:
+            gambar_login = ambil_gambar_login_b64()
+            if gambar_login is not None:
+                st.html(f'<div class="login-img-box"><img src="{gambar_login}" alt="Tema Buku" /></div>')
+            else:
+                st.html(
+                    '<div class="login-img-box">'
+                    '<svg width="160" height="160" viewBox="0 0 160 160" fill="none" xmlns="http://www.w3.org/2000/svg">'
+                    '<rect x="28" y="34" width="28" height="92" rx="4" fill="#cbd5e1"/>'
+                    '<rect x="62" y="24" width="32" height="102" rx="4" fill="#94a3b8"/>'
+                    '<rect x="100" y="42" width="26" height="84" rx="4" fill="#475569" transform="rotate(-6 100 42)"/>'
+                    '<rect x="20" y="128" width="120" height="6" rx="3" fill="#0f172a"/>'
+                    '</svg>'
+                    '</div>'
+                )
+
+        # Sisi kanan menampilkan formulir pilihan akun dan tombol masuk
+        with col_kanan:
+            _, col_form, _ = st.columns([0.25, 1.0, 0.25])
+            with col_form:
+                st.html(
+                    '<div style="text-align:center; margin-bottom:24px;">'
+                    '<div style="font-size:28px; font-weight:700; color:#0f172a; letter-spacing:-0.02em;">Selamat Datang</div>'
+                    '<div style="font-size:15px; color:#64748b; margin-top:6px;">Sistem Rekomendasi Buku</div>'
+                    '</div>'
+                )
+
+                idx_default = daftar_user_urut.index(st.session_state.akun_aktif) if st.session_state.akun_aktif in daftar_user_urut else 0
+                pilihan = st.selectbox(
+                    "Akun Pembaca",
+                    options=daftar_user_urut,
+                    index=idx_default,
+                    format_func=lambda x: f"User #{x}",
+                )
+
+                st.html('<div style="height: 4px;"></div>')
+                # Simpan user terpilih lalu buka halaman utama
+                if st.button("Masuk", type="primary", width="stretch"):
+                    st.session_state.akun_aktif = pilihan
+                    st.session_state.logged_in = True
+                    st.session_state.menu_aktif = "Untuk Anda"
+                    st.session_state.batas_tampil = 8
+                    st.rerun()
+
+                # Masuk sebagai tamu tanpa riwayat penilaian
+                if st.button("Masuk sebagai Tamu", type="secondary", width="stretch"):
+                    st.session_state.akun_aktif = "Tamu (Pengunjung Baru)"
+                    st.session_state.logged_in = True
+                    st.session_state.menu_aktif = "Untuk Anda"
+                    st.session_state.batas_tampil = 8
+                    st.rerun()
+
+
+# Halaman utama berisi navigasi atas dan empat menu pilihan
+else:
+    # Gunakan key berbeda supaya tampilan bersih saat baru pindah dari halaman masuk
+    with st.container(key="halaman_utama"):
+        # Kembalikan batas lebar dan jarak halaman utama
+        st.html("""
+        <style>
+        .stMainBlockContainer, .block-container {
+            padding-top: 1.5rem !important;
+            padding-bottom: 2.5rem !important;
+            max-width: 1200px !important;
+        }
+        </style>
+        """)
+
+        akun = st.session_state.akun_aktif
+        # Cek apakah akun yang masuk adalah tamu
+        adalah_tamu = akun == "Tamu (Pengunjung Baru)"
+
+        # Navigasi atas berisi identitas akun empat tombol menu dan tombol keluar
+        nav_kiri, nav_tengah, nav_kanan = st.columns([1.0, 3.8, 0.7], vertical_alignment="center")
+
+        with nav_kiri:
+            if adalah_tamu:
+                st.markdown("**Tamu**")
+            else:
+                st.markdown(f"**User #{akun}**")
+
+        with nav_tengah:
+            daftar_menu = ["Untuk Anda", "Mirip Buku Favorit", "Buku Terpopuler", "Riwayat Rating"]
+            cols_menu = st.columns([1.05, 1.55, 1.35, 1.25], gap="small")
+            for col_btn, nama_menu in zip(cols_menu, daftar_menu):
+                tipe = "primary" if st.session_state.menu_aktif == nama_menu else "secondary"
+                if col_btn.button(nama_menu, type=tipe, width="stretch"):
+                    st.session_state.menu_aktif = nama_menu
+                    st.session_state.batas_tampil = 8
+                    st.rerun()
+
+        with nav_kanan:
+            if st.button("Keluar", type="secondary", width="stretch"):
+                st.session_state.logged_in = False
+                st.session_state.batas_tampil = 8
+                st.rerun()
+
+        st.divider()
+
+        # Menu satu tampilkan rekomendasi pribadi atau buku populer bagi tamu
+        if st.session_state.menu_aktif == "Untuk Anda":
+            if adalah_tamu:
+                st.html(
+                    '<div class="page-title">Rekomendasi Untuk Anda</div>'
+                    '<div class="page-subtitle">Menampilkan buku terpopuler untuk pengunjung baru</div>'
+                )
+                tampilkan_grid_4_kolom(
+                    buku_populer.head(st.session_state.batas_tampil),
+                    lambda r: f"Rating {r['rata_rating']}/10",
+                )
+                tombol_tampilkan_lebih_banyak(len(buku_populer))
+            else:
+                st.html(
+                    f'<div class="page-title">Rekomendasi Untuk Anda</div>'
+                    f'<div class="page-subtitle">Disusun khusus untuk User #{akun}</div>'
+                )
+                rek_user = rekomendasi_user_based(akun, jumlah=40)
+                tampilkan_grid_4_kolom(
+                    rek_user.head(st.session_state.batas_tampil),
+                    lambda r: f"Prediksi {r['Prediksi Rating']}/10",
+                )
+                tombol_tampilkan_lebih_banyak(len(rek_user))
+
+        # Menu dua cari buku mirip berdasarkan satu buku acuan
+        elif st.session_state.menu_aktif == "Mirip Buku Favorit":
+            st.html(
+                '<div class="page-title">Mirip Buku Favorit</div>'
+                '<div class="page-subtitle">Cari buku serupa berdasarkan pola pembaca</div>'
+            )
+
+            semua_judul = sorted(kemiripan_item.index.tolist())
+            if not adalah_tamu:
+                daftar_fav = riwayat_user(akun)["Book-Title"].tolist()
+                col_pilihan, col_sumber = st.columns([3, 1], vertical_alignment="bottom")
+                with col_sumber:
+                    sumber = st.selectbox("Filter daftar buku:", options=["Riwayat Saya", "Semua Buku"])
+                with col_pilihan:
+                    opsi_judul = daftar_fav if sumber == "Riwayat Saya" else semua_judul
+                    judul_acuan = st.selectbox("Pilih buku acuan:", options=opsi_judul)
+            else:
+                judul_acuan = st.selectbox("Pilih judul buku:", options=semua_judul)
+
+            hasil_item = rekomendasi_item_based(judul_acuan, jumlah=40)
+            tampilkan_grid_4_kolom(
+                hasil_item.head(st.session_state.batas_tampil),
+                lambda r: f"Kemiripan {r['Skor Kemiripan'] * 100:.1f}%",
+            )
+            tombol_tampilkan_lebih_banyak(len(hasil_item))
+
+        # Menu tiga tampilkan daftar buku terpopuler dan kotak pencarian
+        elif st.session_state.menu_aktif == "Buku Terpopuler":
+            st.html(
+                '<div class="page-title">Buku Terpopuler</div>'
+                '<div class="page-subtitle">Peringkat teratas berdasarkan penilaian pembaca</div>'
+            )
+            kata_kunci = st.text_input("Cari judul atau penulis:", placeholder="Ketik kata kunci...")
+            df_pop = buku_populer.copy()
+            # Saring buku menurut kata kunci judul atau nama penulis
+            if kata_kunci.strip():
+                q = kata_kunci.strip().lower()
+                df_pop = df_pop[
+                    df_pop["Book-Title"].str.lower().str.contains(q, na=False)
+                    | df_pop["Book-Author"].str.lower().str.contains(q, na=False)
+                ]
+            tampilkan_grid_4_kolom(
+                df_pop.head(st.session_state.batas_tampil),
+                lambda r: f"Rating {r['rata_rating']} ({int(r['jumlah_rating'])} ulasan)",
+            )
+            tombol_tampilkan_lebih_banyak(len(df_pop))
+
+        # Menu empat tampilkan riwayat buku yang sudah dinilai user
+        elif st.session_state.menu_aktif == "Riwayat Rating":
+            if adalah_tamu:
+                st.html(
+                    '<div class="page-title">Riwayat Rating</div>'
+                    '<div class="page-subtitle">Pengunjung Tamu belum memiliki riwayat penilaian buku</div>'
+                )
+            else:
+                df_riwayat = riwayat_user(akun)
+                rata_skor = df_riwayat["Rating Anda"].mean()
+
+                col_judul, col_urut = st.columns([3, 1], vertical_alignment="bottom")
+                with col_judul:
+                    st.html(
+                        f'<div class="page-title">Riwayat Rating</div>'
+                        f'<div class="page-subtitle">{len(df_riwayat)} buku dinilai · Rata-rata skor {rata_skor:.2f}/10</div>'
+                    )
+                with col_urut:
+                    urutan = st.selectbox(
+                        "Urutkan",
+                        options=["Rating Tertinggi", "Rating Terendah", "Judul A-Z"],
+                        label_visibility="collapsed",
+                    )
+
+                # Urutkan daftar riwayat sesuai pilihan dropdown
+                if urutan == "Rating Tertinggi":
+                    df_riwayat = df_riwayat.sort_values(by=["Rating Anda", "Book-Title"], ascending=[False, True])
+                elif urutan == "Rating Terendah":
+                    df_riwayat = df_riwayat.sort_values(by=["Rating Anda", "Book-Title"], ascending=[True, True])
+                else:
+                    df_riwayat = df_riwayat.sort_values(by="Book-Title", ascending=True)
+
+                tampilkan_grid_4_kolom(
+                    df_riwayat.head(st.session_state.batas_tampil),
+                    lambda r: f"Rating Anda {r['Rating Anda']:g}/10",
+                )
+                tombol_tampilkan_lebih_banyak(len(df_riwayat))
